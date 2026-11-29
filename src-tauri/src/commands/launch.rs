@@ -13,6 +13,8 @@ pub fn launch_game(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<LaunchInfo, String> {
+    // 与恢复和移除串行化，也避免双击/并发调用为同一游戏启动两个实例。
+    let _operation = state.operation_lock.lock().unwrap_or_else(|error| error.into_inner());
     // 已在运行：把游戏窗口切到最前（找不到窗口时 front 端会如实提示「游戏正在运行」）
     let existing = state
         .procs
@@ -50,6 +52,9 @@ pub fn launch_game(
         "这款游戏还没有可执行文件路径，去「启动选项」里补上".to_string()
     })?;
 
+    // 静默导入启动前已有的本地状态；后续游戏中发生变化时再通知。
+    crate::commands::sync::poll_local_achievement_unlocks_logged(&app, &game_id, false);
+
     let started = chrono::Utc::now().to_rfc3339();
     let log_id = {
         let conn = state.db();
@@ -68,6 +73,7 @@ pub fn launch_game(
     ) {
         Ok(v) => v,
         Err(e) => {
+            crate::diagnostics::error("game.launch", &format!("game={game_id}: {e}"));
             // 启动失败就别留一条永远不结算的会话
             let conn = state.db();
             let _ = db::log_session_end(&conn, log_id, None, 0);
@@ -80,6 +86,7 @@ pub fn launch_game(
         let _ = db::mark_last_played(&conn, &game_id, &started_at);
     }
 
+    crate::diagnostics::info("game.started", &format!("game={game_id} pid={pid}"));
     let _ = app.emit(
         "game://started",
         StartedEvent {
@@ -127,12 +134,13 @@ pub fn stop_game(state: State<'_, AppState>, game_id: String) -> Result<bool, St
     if !ours {
         return Ok(false);
     }
-    let killed = kill_tree(pid);
+    let _ = kill_tree(pid);
     for _ in 0..10 {
         if !crate::watcher::process::alive(pid) {
             return Ok(true);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Ok(killed)
+    // 任务管理器接受结束请求不代表进程已退出；只有确认进程消失才返回成功。
+    Ok(false)
 }

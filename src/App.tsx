@@ -1,13 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { AnimatePresence, MotionConfig } from "framer-motion";
 import { Rail } from "@/components/Rail";
 import { LibraryView } from "@/components/LibraryView";
-import { GameView } from "@/components/GameView";
 import { Toasts } from "@/components/Toasts";
-import { AddGameDialog } from "@/components/dialogs/AddGameDialog";
-import { ScanDialog } from "@/components/dialogs/ScanDialog";
-import { SettingsDialog } from "@/components/dialogs/SettingsDialog";
-import { MatchSteamDialog } from "@/components/dialogs/MatchSteamDialog";
 import { useApp } from "@/stores/app";
 import { useUi } from "@/stores/ui";
 import { useClock } from "@/stores/clock";
@@ -17,6 +12,12 @@ import { fmtDuration } from "@/lib/format";
 import { t } from "@/i18n/zh-CN";
 import { IconDownload } from "@/components/Icons";
 import { useHashRoute } from "@/lib/route";
+
+const GameView = lazy(() => import("@/components/GameView").then((m) => ({ default: m.GameView })));
+const AddGameDialog = lazy(() => import("@/components/dialogs/AddGameDialog").then((m) => ({ default: m.AddGameDialog })));
+const ScanDialog = lazy(() => import("@/components/dialogs/ScanDialog").then((m) => ({ default: m.ScanDialog })));
+const SettingsDialog = lazy(() => import("@/components/dialogs/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
+const MatchSteamDialog = lazy(() => import("@/components/dialogs/MatchSteamDialog").then((m) => ({ default: m.MatchSteamDialog })));
 
 export default function App() {
   const booting = useApp((s) => s.booting);
@@ -65,7 +66,7 @@ export default function App() {
           toast.info(t("toast.exited"), `${game?.title ?? ""} · ${fmtDuration(p.sessionSec)}`, "已退出");
         }
       },
-      unlocked: (p) => toast.achievement(p.name, p.description, p.iconUrl),
+      unlocked: (p) => toast.achievement(p.name, [p.gameTitle, p.description].filter(Boolean).join(" · "), p.iconUrl, p.durationMs),
       achievementsSynced: (p) => {
         const game = useApp.getState().games.find((g) => g.id === p.gameId);
         toast.info(
@@ -295,17 +296,21 @@ export default function App() {
       <div className="app">
         <Rail />
         <main className="stage">
-          {selectedId ? <GameView gameId={selectedId} /> : <LibraryView />}
+          <Suspense fallback={<div className="route-loading" aria-busy="true">正在加载…</div>}>
+            {selectedId ? <GameView gameId={selectedId} /> : <LibraryView />}
+          </Suspense>
         </main>
 
         <Toasts />
 
-        <AnimatePresence>
-          {dialog === "add" && <AddGameDialog key="add" />}
-          {dialog === "scan" && <ScanDialog key="scan" />}
-          {dialog === "settings" && <SettingsDialog key="settings" />}
-          {dialog === "match" && matchGame && <MatchSteamDialog key={`match-${matchGame.id}`} game={matchGame} />}
-        </AnimatePresence>
+        <Suspense fallback={null}>
+          <AnimatePresence>
+            {dialog === "add" && <AddGameDialog key="add" />}
+            {dialog === "scan" && <ScanDialog key="scan" />}
+            {dialog === "settings" && <SettingsDialog key="settings" />}
+            {dialog === "match" && matchGame && <MatchSteamDialog key={`match-${matchGame.id}`} game={matchGame} />}
+          </AnimatePresence>
+        </Suspense>
 
         <AnimatePresence>
           {dragOver && (

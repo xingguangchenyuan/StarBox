@@ -1,4 +1,5 @@
 pub mod achievements;
+pub mod backup;
 pub mod common;
 pub mod launch;
 pub mod library;

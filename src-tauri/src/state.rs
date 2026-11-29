@@ -12,6 +12,9 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// 上次星匣退出时仍在运行、这次启动需要接管的会话
     pub recovered: Mutex<Vec<RunningSession>>,
+    /// 启动、移除和数据库恢复共用的操作锁。
+    pub operation_lock: Mutex<()>,
+    pub local_achievements: crate::local_achievements::LocalScanCache,
 }
 
 impl AppState {
@@ -21,6 +24,8 @@ impl AppState {
             procs: Arc::new(Mutex::new(std::collections::HashMap::new())),
             data_dir,
             recovered: Mutex::new(recovered),
+            operation_lock: Mutex::new(()),
+            local_achievements: crate::local_achievements::LocalScanCache::default(),
         }
     }
 

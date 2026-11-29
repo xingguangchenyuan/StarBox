@@ -470,21 +470,37 @@ export const useApp = create<AppState>((set, get) => ({
     const running = get().games.find((g) => g.id === gameId)?.running || !!get().sessions[gameId];
     if (running) {
       try {
-        await api.stop(gameId);
-      } catch {
-        /* 进程可能已经自己退出 */
+        const stopped = await api.stop(gameId);
+        if (!stopped) {
+          // 后端返回 false 时，先刷新状态：若游戏仍在运行，必须保留库记录。
+          await get().reload();
+          const stillRunning =
+            get().games.find((g) => g.id === gameId)?.running || !!get().sessions[gameId];
+          if (stillRunning) {
+            toast.warn("移除失败", "无法确认游戏已结束，已保留游戏记录。请先结束游戏后重试。", "运行中");
+            return;
+          }
+        }
+      } catch (e) {
+        // 停止命令或状态刷新失败时，不能继续删库记录。
+        toast.warn("移除失败", "无法确认游戏已结束：" + String(e), "运行中");
+        return;
       }
     }
-    await api.deleteGame(gameId);
-    set((s) => {
-      const sessions = { ...s.sessions };
-      delete sessions[gameId];
-      return {
-        sessions,
-        selectedId: s.selectedId === gameId ? null : s.selectedId,
-      };
-    });
-    await get().reload();
+    try {
+      await api.deleteGame(gameId);
+      set((s) => {
+        const sessions = { ...s.sessions };
+        delete sessions[gameId];
+        return {
+          sessions,
+          selectedId: s.selectedId === gameId ? null : s.selectedId,
+        };
+      });
+      await get().reload();
+    } catch (e) {
+      toast.warn("移除失败", String(e), "游戏库");
+    }
   },
 
   async updatePaths(gameId, exe, workDir, args) {

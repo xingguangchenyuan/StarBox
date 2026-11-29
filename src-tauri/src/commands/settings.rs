@@ -21,6 +21,8 @@ fn build_settings(state: &AppState) -> Settings {
         card_size: read(&conn, "card_size", "standard"),
         reduce_motion: db::bool_setting(&conn, "reduce_motion", false),
         show_hidden: db::bool_setting(&conn, "show_hidden", false),
+        achievement_notifications: db::bool_setting(&conn, "achievement_notifications", true),
+        achievement_overlay: db::bool_setting(&conn, "achievement_overlay", true),
         locale: "zh-CN".into(),
         data_dir: state.data_dir.display().to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -56,6 +58,8 @@ pub struct SettingsPatch {
     pub card_size: Option<String>,
     pub reduce_motion: Option<bool>,
     pub show_hidden: Option<bool>,
+    pub achievement_notifications: Option<bool>,
+    pub achievement_overlay: Option<bool>,
 }
 
 #[tauri::command(async)]
@@ -96,11 +100,15 @@ pub fn save_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Result
             db::set_setting(&conn, "reduce_motion", if v { "1" } else { "0" })
                 .map_err(|e| e.to_string())?;
         }
+        for (key, value) in [("achievement_notifications", patch.achievement_notifications), ("achievement_overlay", patch.achievement_overlay)] {
+            if let Some(value) = value { db::set_setting(&conn, key, if value { "1" } else { "0" }).map_err(|e| e.to_string())?; }
+        }
         if let Some(v) = patch.show_hidden {
             db::set_setting(&conn, "show_hidden", if v { "1" } else { "0" })
                 .map_err(|e| e.to_string())?;
         }
     }
 
+    crate::diagnostics::info("settings.saved", "Settings updated (values and credentials omitted)");
     Ok(build_settings(&state))
 }

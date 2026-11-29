@@ -228,6 +228,22 @@ pub fn add_game(
 
 #[tauri::command]
 pub fn delete_game(state: State<'_, AppState>, game_id: String) -> Result<(), String> {
+    let _operation = state.operation_lock.lock().unwrap_or_else(|error| error.into_inner());
+    // Store 之外也做一次保护，避免调用方绕过停止流程删除仍在运行的游戏。
+    let still_running = {
+        let procs = state.procs.lock().unwrap_or_else(|error| error.into_inner());
+        procs.get(&game_id).map(|running| {
+            if let Some(job) = running.job.as_ref() {
+                job.active_processes().map(|count| count > 0).unwrap_or(true)
+            } else {
+                crate::watcher::process::still_ours(running.pid, &running.started_at)
+                    && crate::watcher::process::alive(running.pid)
+            }
+        }).unwrap_or(false)
+    };
+    if still_running {
+        return Err("游戏仍在运行，已保留游戏记录；请先结束游戏后重试".to_string());
+    }
     let conn = state.db();
     let tx = conn.unchecked_transaction().map_err(err)?;
     // 先删子表再删父表；事务保证不会出现删到一半的孤儿记录。
@@ -237,6 +253,7 @@ pub fn delete_game(state: State<'_, AppState>, game_id: String) -> Result<(), St
     tx.execute("DELETE FROM launch_logs WHERE game_id = ?1", params![game_id]).map_err(err)?;
     tx.execute("DELETE FROM games WHERE id = ?1", params![game_id]).map_err(err)?;
     tx.commit().map_err(err)?;
+    state.local_achievements.invalidate(&game_id);
     Ok(())
 }
 
@@ -317,6 +334,7 @@ pub fn update_game_paths(
         ],
     )
     .map_err(err)?;
+    state.local_achievements.invalidate(&game_id);
     Ok(())
 }
 

@@ -6,16 +6,20 @@ import { useUi } from "@/stores/ui";
 import { toast } from "@/stores/toasts";
 import { api, isDemo } from "@/lib/api";
 import { resetDemo } from "@/lib/demo";
-import { IconCopy, IconFolder, IconKey, IconRefresh, IconScan } from "@/components/Icons";
+import { IconCopy, IconDownload, IconFolder, IconKey, IconRefresh, IconScan } from "@/components/Icons";
 import { TagManager } from "@/components/dialogs/TagManager";
+import { NotificationSettings } from "@/components/dialogs/NotificationSettings";
+import { DiagnosticsSettings } from "@/components/dialogs/DiagnosticsSettings";
 
-type Group = "steam" | "library" | "tags" | "appearance" | "data" | "about";
+type Group = "steam" | "library" | "tags" | "appearance" | "notifications" | "diagnostics" | "data" | "about";
 
 const GROUPS: Array<{ key: Group; label: string; hint: string }> = [
   { key: "steam", label: "Steam 账号与接口", hint: "Key 与 SteamID64" },
   { key: "library", label: "游戏库", hint: "扫描、刷新、同步" },
   { key: "tags", label: "分类标签", hint: "颜色与命名" },
   { key: "appearance", label: "外观", hint: "封面、动效、视图" },
+  { key: "notifications", label: "成就通知", hint: "排队与游戏通知层" },
+  { key: "diagnostics", label: "诊断日志", hint: "状态、日志与导出" },
   { key: "data", label: "数据", hint: "目录与体积" },
   { key: "about", label: "关于", hint: "版本与快捷键" },
 ];
@@ -38,6 +42,7 @@ export function SettingsDialog() {
   const [editingKey, setEditingKey] = useState(false);
   const [steamId, setSteamId] = useState(settings?.steamId ?? "");
   const [syncingAll, setSyncingAll] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const achCount = useMemo(() => games.reduce((s, g) => s + g.achTotal, 0), [games]);
 
@@ -119,6 +124,43 @@ export function SettingsDialog() {
       toast.warn("同步全部成就失败", String(e), "成就");
     } finally {
       setSyncingAll(false);
+    }
+  };
+
+
+  const exportBackup = async () => {
+    try {
+      const parent = await api.pickFolder("选择备份保存位置");
+      if (!parent) return;
+      setBackupBusy(true);
+      const path = await api.exportBackup(parent);
+      toast.info("备份已导出", path, "数据");
+    } catch (e) {
+      toast.warn("备份导出失败", String(e), "数据");
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const restoreBackup = async () => {
+    try {
+      const folder = await api.pickFolder("选择 StarBox 备份文件夹");
+      if (!folder) return;
+      const { ask } = await import("@tauri-apps/plugin-dialog");
+      const confirmed = await ask(
+        "恢复会替换当前游戏库、设置、成就和历史记录。恢复前会自动保存当前数据库；Steam Key 不包含在备份中。确定继续吗？",
+        { title: "恢复 StarBox 备份", kind: "warning" },
+      );
+      if (!confirmed) return;
+      setBackupBusy(true);
+      const message = await api.restoreBackup(folder);
+      useApp.setState({ selectedId: null, sessions: {}, achievements: {}, launching: {} });
+      await useApp.getState().bootstrap();
+      toast.info("备份恢复完成", message, "数据");
+    } catch (e) {
+      toast.warn("备份恢复失败", String(e), "数据");
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -392,6 +434,9 @@ export function SettingsDialog() {
             </>
           )}
 
+          {group === "notifications" && <NotificationSettings />}
+          {group === "diagnostics" && <DiagnosticsSettings />}
+
           {group === "data" && (
             <>
               <div className="settings-h1">
@@ -433,8 +478,26 @@ export function SettingsDialog() {
                 </div>
               </div>
 
-              <div className="setting-hint">
-                导出 / 导入备份属于第二版。现在换电脑需要重新扫描并填写 Key；游戏记录不会跟着走。
+              <div className="setting-block">
+                <div className="setting-row-head">
+                  <div>
+                    <b>备份与恢复</b>
+                    <span>包含游戏库、设置、成就、历史记录和缓存图片。</span>
+                  </div>
+                  <div className="row-actions">
+                    <button className="btn-secondary sm" onClick={() => void exportBackup()} disabled={backupBusy || isDemo}>
+                      <IconDownload size={12} />
+                      导出备份
+                    </button>
+                    <button className="btn-secondary sm" onClick={() => void restoreBackup()} disabled={backupBusy || isDemo}>
+                      <IconFolder size={12} />
+                      恢复备份
+                    </button>
+                  </div>
+                </div>
+                <div className="setting-hint">
+                  备份会保留游戏安装路径和 SteamID；Steam Web API Key 不导出。换电脑后可能需要重新指定游戏路径。
+                </div>
               </div>
 
               {isDemo && (

@@ -6,6 +6,7 @@ import { assetUrl } from "@/lib/api";
 export function Toasts() {
   const items = useToasts((s) => s.items);
   const dismiss = useToasts((s) => s.dismiss);
+  const pending = useToasts((s) => s.pendingAchievements.length);
 
   return (
     <div className="toasts" aria-live="polite">
@@ -28,7 +29,7 @@ export function Toasts() {
                 (x.kind === "ach" ? <IconAch size={16} index={0} /> : <IconStar size={15} />)}
             </div>
             <div className="toast-body">
-              <div className="toast-k">{x.kicker}</div>
+              <div className="toast-k">{x.kicker}{x.kind === "ach" && pending > 0 && <span className="toast-pending"> · 还有 {pending} 项</span>}</div>
               <div className="toast-t">{x.title}</div>
               {x.meta && <div className="toast-m">{x.meta}</div>}
             </div>

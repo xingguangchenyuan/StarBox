@@ -55,7 +55,7 @@ function GameCard({ game, onMenu }: { game: Game; onMenu: MenuHandler }) {
       data-game-card={game.id}
       onClick={() => select(game.id)}
       onKeyDown={(e) => {
-        if (e.key !== "Enter") return;
+        if (e.target !== e.currentTarget || e.key !== "Enter") return;
         e.preventDefault();
         if (e.ctrlKey || e.metaKey) {
           void launch(game.id).then((res) => {
@@ -89,15 +89,15 @@ function GameCard({ game, onMenu }: { game: Game; onMenu: MenuHandler }) {
           <div className="t-en">{game.title}</div>
           {game.titleEn && <div className="t-cn">{game.titleEn}</div>}
         </div>
-        <span
+        <button
+          type="button"
           className="play-hint"
-          role="button"
-          tabIndex={-1}
           onClick={(e) => void onPlay(e)}
+          aria-label={`${game.running ? t("hero.runningAction") : t("hero.play")} ${game.title}`}
           title={game.running ? t("hero.runningAction") : t("hero.play")}
         >
           <IconPlay size={16} />
-        </span>
+        </button>
         {game.achTotal > 0 && (
           <div className={`prog${full ? " is-full" : ""}`} title={`成就 ${game.achUnlocked} / ${game.achTotal}`}>
             <i style={{ width: `${pct}%` }} />

@@ -137,6 +137,8 @@ pub struct Settings {
     pub card_size: String,
     pub reduce_motion: bool,
     pub show_hidden: bool,
+    pub achievement_notifications: bool,
+    pub achievement_overlay: bool,
     pub locale: String,
     pub data_dir: String,
     pub version: String,

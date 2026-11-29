@@ -451,6 +451,8 @@ function defaultSettings(): Settings {
     cardSize: "standard",
     reduceMotion: false,
     showHidden: false,
+    achievementNotifications: true,
+    achievementOverlay: true,
     locale: "zh-CN",
     dataDir: "%APPDATA%\\StarBox",
     version: "0.1.0",

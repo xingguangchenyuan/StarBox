@@ -130,6 +130,8 @@ export interface Settings {
   cardSize: "standard" | "large";
   reduceMotion: boolean;
   showHidden: boolean;
+  achievementNotifications: boolean;
+  achievementOverlay: boolean;
   locale: string;
   dataDir: string;
   version: string;

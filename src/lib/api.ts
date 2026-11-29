@@ -29,6 +29,7 @@ import { demoApi } from "@/lib/demo";
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export const isDemo = !isTauri;
+export interface DiagnosticStatus { logsDir: string; logFiles: number; logBytes: number; overlayReady: boolean; queuedNotifications: number; localAchievementCache: { directoryScans: number; fileParses: number; readCacheHits: number; discoveryCacheHits: number } }
 
 const cmd = <T>(name: string, args?: Record<string, unknown>): Promise<T> => invoke<T>(name, args);
 
@@ -124,6 +125,15 @@ export const api = {
     isTauri ? cmd("set_mod_enabled", { modId, enabled }) : demoApi.setModEnabled(modId, enabled),
 
   openDataDir: (): Promise<void> => (isTauri ? cmd("open_data_dir") : Promise.resolve()),
+  exportBackup: (parentDir: string): Promise<string> =>
+    isTauri ? cmd("export_backup", { parentDir }) : Promise.reject(new Error("演示模式不支持数据备份")),
+  restoreBackup: (backupDir: string): Promise<string> =>
+    isTauri ? cmd("restore_backup", { backupDir }) : Promise.reject(new Error("演示模式不支持数据恢复")),
+
+  testAchievementNotifications: (): Promise<void> => cmd("test_achievement_notifications"),
+  getDiagnosticStatus: (): Promise<DiagnosticStatus> => cmd("get_diagnostic_status"),
+  openDiagnosticDir: (): Promise<void> => cmd("open_diagnostic_dir"),
+  exportDiagnostics: (parentDir: string): Promise<string> => cmd("export_diagnostics", { parentDir }),
 
   getSettings: (): Promise<Settings> => (isTauri ? cmd("get_settings") : demoApi.getSettings()),
   saveSettings: (
@@ -193,7 +203,7 @@ export function assetUrl(path: string | null | undefined): string | null {
 export type BackendEvents = {
   started: (p: { gameId: string; pid: number; startedAt: string }) => void;
   exited: (p: { gameId: string; exitCode: number | null; sessionSec: number; crashed: boolean }) => void;
-  unlocked: (p: { gameId: string; achievementId: number; name: string; description: string; iconUrl: string | null }) => void;
+  unlocked: (p: { gameId: string; achievementId: number; name: string; description: string; iconUrl: string | null; gameTitle?: string; durationMs?: number }) => void;
   achievementsSynced: (p: {
     gameId: string;
     newlyUnlocked: number;

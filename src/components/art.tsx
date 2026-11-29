@@ -24,13 +24,10 @@ export function ThumbArt({ game, className, style }: { game: Game; className: st
   return (
     <span
       className={className}
-      style={{
-        ...style,
-        ...(url
-          ? { backgroundImage: `url("${url}")` }
-          : { backgroundImage: `linear-gradient(160deg, ${game.tintA}, ${game.tintB})` }),
-      }}
-    />
+      style={{ ...style, backgroundImage: "linear-gradient(160deg, " + game.tintA + ", " + game.tintB + ")" }}
+    >
+      {url && <img src={url} alt="" loading="lazy" decoding="async" />}
+    </span>
   );
 }
 
@@ -43,20 +40,17 @@ export function CoverBackdrop({ game }: { game: Game }) {
   const url = coverUrl(game);
   if (url) {
     return (
-      <div
-        className="art has-art"
-        style={{
-          backgroundImage: `url("${url}")`,
-          backgroundSize: "cover",
-          backgroundPosition: "center",
-          border: "0",
-        }}
-      />
+      <div className="art has-art">
+        <img src={url} alt="" loading="lazy" decoding="async" />
+      </div>
     );
   }
   return (
     <>
-      <div className="art" style={{ background: `linear-gradient(160deg, ${game.tintA} 0%, ${game.tintB} 100%)` }} />
+      <div
+        className="art"
+        style={{ background: "linear-gradient(160deg, " + game.tintA + " 0%, " + game.tintB + " 100%)" }}
+      />
       <Glyph game={game} />
     </>
   );

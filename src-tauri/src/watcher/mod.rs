@@ -195,6 +195,9 @@ pub fn spawn_and_watch(
                 .map(|n| n > 0)
                 .unwrap_or(false);
 
+            // 游戏运行期间轮询本地成就状态，退出前再检查一次。
+            crate::commands::sync::poll_local_achievement_unlocks_logged(&app_clone, &game, true);
+
             if !root_alive && !job_alive {
                 break;
             }
@@ -243,6 +246,7 @@ pub fn resume_recovered(
         let db = db.clone();
         let procs = procs.clone();
         let game = row.game_id.clone();
+        crate::commands::sync::poll_local_achievement_unlocks_logged(&app, &game, false);
         let started = row.started_at.clone();
         let log_id = row.log_id;
         let pid = row.pid;
@@ -251,6 +255,7 @@ pub fn resume_recovered(
             loop {
                 std::thread::sleep(Duration::from_millis(1000));
                 tick += 1;
+                crate::commands::sync::poll_local_achievement_unlocks_logged(&app, &game, true);
                 if !process::alive(pid) {
                     break;
                 }
@@ -291,6 +296,7 @@ fn finish_session(
         }
         let _ = crate::db::clear_running_session(&conn, &game);
     }
+    crate::diagnostics::info("game.exited", &format!("game={game} exit={exit_code:?} duration_seconds={session_sec}"));
     procs.lock().unwrap().remove(&game);
 
     let crashed = exit_code.map(|c| c != 0).unwrap_or(false) && session_sec < 120;

@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{Local, Utc};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db;
+use crate::local_achievements::{GameScanCache, LocalDefinition as LocalDef, UnlockMap};
 use crate::models::{AchievementSyncResult, SyncAllResult};
 use crate::state::AppState;
 use crate::steam;
@@ -123,7 +126,13 @@ fn gse_from_json(v: &serde_json::Value) -> HashMap<String, Option<String>> {
 
 /// GSE 的解锁文件：可能是普通 JSON，也可能是每行 base64 的 `"API": "日期"`。
 fn parse_gse_file(path: &Path) -> Option<HashMap<String, Option<String>>> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            crate::diagnostics::warn_once(&format!("local-file:{}", path.display()), "achievement.read", &format!("Could not read local state: {error}; file={}", path.display()));
+            return None;
+        }
+    };
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
         return Some(gse_from_json(&v));
     }
@@ -151,7 +160,13 @@ fn parse_gse_file(path: &Path) -> Option<HashMap<String, Option<String>>> {
 /// RUNE/CODEX 的 achievements.ini：
 /// `[SteamAchievements] Count=N` + 每个成就一个 section，`Achieved=1`、`UnlockTime=...`
 fn parse_rune_file(path: &Path) -> Option<HashMap<String, Option<String>>> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            crate::diagnostics::warn_once(&format!("local-file:{}", path.display()), "achievement.read", &format!("Could not read local state: {error}; file={}", path.display()));
+            return None;
+        }
+    };
     let mut out = HashMap::new();
     let mut current: Option<String> = None;
     let mut achieved = false;
@@ -194,92 +209,29 @@ fn parse_rune_file(path: &Path) -> Option<HashMap<String, Option<String>>> {
     Some(out)
 }
 
-/// 找本地成就文件；优先级：GSE 存档 → RUNE/CODEX 存档。
-fn local_unlocks(appid: i64, _work_dir: Option<&Path>) -> Option<(String, HashMap<String, Option<String>>)> {
+/// Fixed candidate metadata is cheap to probe; unchanged/malformed files reuse cached results.
+fn local_unlocks(cache: &mut GameScanCache, appid: i64, now: Instant) -> Option<(String, Arc<UnlockMap>)> {
     if let Some(base) = appdata_dir() {
         for folder in ["GSE Saves", "Goldberg SteamEmu Saves"] {
             let root = base.join(folder).join(appid.to_string());
             for rel in ["remote/achievements.json", "achievements.json"] {
-                let p = root.join(rel);
-                if p.is_file() {
-                    if let Some(map) = parse_gse_file(&p) {
-                        return Some(("local".into(), map));
-                    }
-                }
+                let path = root.join(rel);
+                if let Some(map) = cache.read_unlocks(&path, now, |path| {
+                    let parsed = parse_gse_file(path);
+                    if parsed.is_none() { crate::diagnostics::warn_once(&format!("gse-parse:{appid}"), "achievement.parse", &format!("GSE appid={appid}: unreadable, malformed or partially-written state; retrying later; file={}", path.display())); }
+                    parsed
+                }) { return Some(("local".into(), map)); }
             }
         }
     }
     if let Some(base) = public_steam_dir() {
         for family in ["RUNE", "CODEX"] {
-            let p = base.join(family).join(appid.to_string()).join("achievements.ini");
-            if p.is_file() {
-                if let Some(map) = parse_rune_file(&p) {
-                    return Some(("local".into(), map));
-                }
-            }
-        }
-    }
-    None
-}
-
-fn has_local_layout(root: Option<&Path>) -> bool {
-    let Some(root) = root.filter(|p| p.is_dir()) else { return false };
-    if find_steam_settings(root).is_some() {
-        return true;
-    }
-    let mut stack = vec![(root.to_path_buf(), 0u32)];
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > 8 {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_file() {
-                if entry.file_name().to_string_lossy().eq_ignore_ascii_case("steam_emu.ini") {
-                    return true;
-                }
-            } else if ft.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_lowercase();
-                if ["content", "saved", "intermediate", "deriveddatacache", "cache"].contains(&name.as_str()) {
-                    continue;
-                }
-                stack.push((p, depth + 1));
-            }
-        }
-    }
-    false
-}
-
-fn find_steam_settings(root: &Path) -> Option<PathBuf> {
-    let mut stack = vec![(root.to_path_buf(), 0u32)];
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > 8 {
-            continue;
-        }
-        let entries = match fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_lowercase();
-                if name == "steam_settings" {
-                    return Some(p);
-                }
-                if [
-                    "content", "saved", "intermediate", "deriveddatacache", "cache", "logs",
-                    "crashes", "movies", "audio", "locales", "shadercache",
-                ]
-                .contains(&name.as_str())
-                {
-                    continue;
-                }
-                stack.push((p, depth + 1));
-            }
+            let path = base.join(family).join(appid.to_string()).join("achievements.ini");
+            if let Some(map) = cache.read_unlocks(&path, now, |path| {
+                let parsed = parse_rune_file(path);
+                if parsed.is_none() { crate::diagnostics::warn_once(&format!("ini-parse:{appid}"), "achievement.parse", &format!("INI appid={appid}: unreadable state; retrying later; file={}", path.display())); }
+                parsed
+            }) { return Some(("local".into(), map)); }
         }
     }
     None
@@ -294,23 +246,8 @@ fn json_hidden(v: &serde_json::Value) -> bool {
     }
 }
 
-struct LocalDef {
-    api_name: String,
-    display: String,
-    description: String,
-    hidden: bool,
-    icon: Option<PathBuf>,
-    icon_gray: Option<PathBuf>,
-}
-
 /// 只做文件读取/解析，不碰数据库。这样遍历游戏目录不会占着唯一的 DB 锁。
-fn load_local_definitions(work_dir: Option<&Path>) -> Vec<LocalDef> {
-    let Some(root) = work_dir.filter(|p| p.is_dir()) else {
-        return Vec::new();
-    };
-    let Some(settings) = find_steam_settings(root) else {
-        return Vec::new();
-    };
+fn load_local_definitions(settings: &Path) -> Vec<LocalDef> {
 
     let mut defs = Vec::new();
     let json_path = settings.join("achievements.json");
@@ -482,6 +419,171 @@ fn apply_unlocks(
     Ok((rows.len() as i64, unlocked, newly))
 }
 
+
+#[derive(Debug, Clone)]
+struct LocalUnlockNotification {
+    achievement_id: i64,
+    name: String,
+    description: String,
+    icon_url: Option<String>,
+}
+
+/// 检测本地成就状态变化，并且只写入 StarBox 数据库。
+fn apply_local_unlock_notifications(
+    conn: &Connection,
+    game_id: &str,
+    unlocks: &HashMap<String, Option<String>>,
+) -> Result<Vec<LocalUnlockNotification>> {
+    let lookup: HashMap<String, Option<String>> = unlocks
+        .iter()
+        .map(|(key, value)| (key.to_lowercase(), value.clone()))
+        .collect();
+    let tx = conn.unchecked_transaction()?;
+    let rows: Vec<(i64, String, String, String, Option<String>, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, api_name, name, description, icon_url, unlocked FROM achievements WHERE game_id = ?1",
+        )?;
+        let mapped = stmt.query_map(params![game_id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+
+    let mut notifications = Vec::new();
+    for (id, api_name, name, description, icon_url, was_unlocked) in rows {
+        if was_unlocked != 0 || !lookup.contains_key(&api_name.to_lowercase()) {
+            continue;
+        }
+        let unlocked_at = lookup
+            .get(&api_name.to_lowercase())
+            .cloned()
+            .flatten()
+            .unwrap_or_else(|| Utc::now().to_rfc3339());
+        let changed = tx.execute(
+            "UPDATE achievements SET unlocked = 1, unlocked_at = ?1, source = 'local' WHERE id = ?2 AND unlocked = 0",
+            params![unlocked_at, id],
+        )?;
+        if changed > 0 {
+            notifications.push(LocalUnlockNotification {
+                achievement_id: id,
+                name,
+                description,
+                icon_url,
+            });
+        }
+    }
+    if !notifications.is_empty() {
+        tx.execute(
+            "UPDATE games SET ach_source = 'local' WHERE id = ?1",
+            params![game_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(notifications)
+}
+
+/// 轮询本地游戏的受支持存档/模拟器文件。启动时以 notify=false 建立静默基线，
+/// 导入已有解锁但不弹出过期通知。
+pub fn poll_local_achievement_unlocks(
+    app: &AppHandle,
+    game_id: &str,
+    notify: bool,
+) -> Result<usize> {
+    let state = app.state::<AppState>();
+    // A new/recovered session establishes a fresh silent baseline, even after a negative cache hit.
+    if !notify { state.local_achievements.invalidate(game_id); }
+    let game = {
+        let conn = state.db();
+        conn.query_row(
+            "SELECT appid, work_dir, exe_path FROM games WHERE id = ?1 AND platform = 'local'",
+            params![game_id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?
+    };
+    let Some((Some(appid), work_dir, exe_path)) = game else {
+        return Ok(0);
+    };
+    let root = work_dir
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| {
+            exe_path
+                .as_deref()
+                .and_then(|path| Path::new(path).parent())
+                .map(Path::to_path_buf)
+        });
+
+    // 部分本地模拟器会把成就定义放在游戏目录中。
+    let has_defs = {
+        let conn = state.db();
+        conn.query_row(
+            "SELECT COUNT(*) FROM achievements WHERE game_id = ?1",
+            params![game_id],
+            |row| row.get::<_, i64>(0),
+        )? > 0
+    };
+    let cached = state.local_achievements.game(game_id, appid, root.as_deref());
+    let (defs, local) = {
+        // Per-game lock only: no DB/global cache lock is held during filesystem I/O.
+        let mut cache = cached.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let defs = if has_defs { None } else { cache.read_definitions(now, load_local_definitions) };
+        let local = local_unlocks(&mut cache, appid, now);
+        (defs, local)
+    };
+    if let Some(defs) = defs {
+        let conn = state.db();
+        let icons = state.data_dir.join("achievement_icons");
+        insert_local_definitions(&conn, game_id, &defs, &icons)?;
+    }
+
+    let Some((_, unlocks)) = local else {
+        crate::diagnostics::warn_once(&format!("achievement-missing:{game_id}"), "achievement.source", &format!("game={game_id} appid={appid}: no readable supported local unlock file; existing achievement progress preserved"));
+        return Ok(0);
+    };
+    if unlocks.is_empty() {
+        return Ok(0);
+    }
+
+    let notifications = {
+        let conn = state.db();
+        apply_local_unlock_notifications(&conn, game_id, &unlocks)?
+    };
+    if notifications.is_empty() {
+        return Ok(0);
+    }
+    let _ = app.emit("library://updated", game_id.to_string());
+    if notify {
+        for event in &notifications {
+            crate::notifications::enqueue(app, game_id, event.achievement_id, &event.name, &event.description, event.icon_url.clone());
+        }
+    }
+    crate::diagnostics::info("achievement.unlocked", &format!("game={game_id} count={} notify={notify}", notifications.len()));
+    Ok(notifications.len())
+}
+
+pub fn poll_local_achievement_unlocks_logged(app: &AppHandle, game_id: &str, notify: bool) -> usize {
+    match poll_local_achievement_unlocks(app, game_id, notify) {
+        Ok(count) => count,
+        Err(error) => { crate::diagnostics::warn_once(&format!("achievement-poll:{game_id}"), "achievement.poll", &format!("game={game_id}: {error}")); 0 }
+    }
+}
+
 fn credentials(state: &AppState) -> (Option<String>, Option<String>) {
     let conn = state.db();
     let sid = db::get_setting(&conn, "steam_id")
@@ -512,25 +614,28 @@ async fn sync_game(app: &AppHandle, game_id: &str, mode: &str) -> Result<Achieve
         )?
             == 0
     };
-    if needs_defs {
-        // 文件遍历放在 DB 锁外，避免扫描游戏目录时卡住其他数据库请求。
-        let defs = load_local_definitions(work);
-        if !defs.is_empty() {
-            let conn = state.db();
-            let cache = state.data_dir.join("achievement_icons");
-            let _ = insert_local_definitions(&conn, game_id, &defs, &cache);
-        }
+    let cached = state.local_achievements.game(game_id, appid, work);
+    let (defs, mut local, has_layout) = {
+        let mut cache = cached.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let defs = if needs_defs { cache.read_definitions(now, load_local_definitions) } else { None };
+        let local = local_unlocks(&mut cache, appid, now);
+        let has_layout = local.is_none() && cache.layout(now).has_local_layout;
+        (defs, local, has_layout)
+    };
+    if let Some(defs) = defs {
+        let conn = state.db();
+        let icons = state.data_dir.join("achievement_icons");
+        insert_local_definitions(&conn, game_id, &defs, &icons)?;
     }
-
-    let mut local = local_unlocks(appid, work);
-    if local.is_none() && has_local_layout(work) {
+    if local.is_none() && has_layout {
         // 有本地模拟器布局但还没写出解锁文件：按本地 0 条处理，不去误读 Steam 账号。
-        local = Some(("local".into(), HashMap::new()));
+        local = Some(("local".into(), Arc::new(HashMap::new())));
     }
     let prefer_local = local.is_some();
     let local_nonempty = local.as_ref().map(|(_, m)| !m.is_empty()).unwrap_or(false);
 
-    let mut used: Option<(&str, HashMap<String, Option<String>>)> = None;
+    let mut used: Option<(&str, Arc<UnlockMap>)> = None;
     if mode != "steam" && local_nonempty {
         if let Some((_, map)) = local.as_ref() {
             used = Some(("local", map.clone()));
@@ -548,7 +653,7 @@ async fn sync_game(app: &AppHandle, game_id: &str, mode: &str) -> Result<Achieve
                         map.insert(a.api_name, a.unlock_time.and_then(epoch_to_rfc));
                     }
                 }
-                used = Some(("steam", map));
+                used = Some(("steam", Arc::new(map)));
             }
             _ if mode == "steam" => {
                 bail!("请先在设置里填写 SteamID64 和 Steam Web API Key");
@@ -604,6 +709,8 @@ pub async fn sync_achievements(
     game_id: String,
     mode: Option<String>,
 ) -> Result<AchievementSyncResult, String> {
+    // Explicit sync is a force refresh; it never waits for a missing-directory cooldown.
+    app.state::<AppState>().local_achievements.invalidate(&game_id);
     sync_game(&app, &game_id, mode.as_deref().unwrap_or("auto"))
         .await
         .map_err(|e| e.to_string())
@@ -636,6 +743,7 @@ pub async fn sync_all_achievements(
         message: None,
     };
     for id in ids {
+        state.local_achievements.invalidate(&id);
         match sync_game(&app, &id, mode.as_deref().unwrap_or("auto")).await {
             Ok(r) => {
                 result.synced += 1;
@@ -660,7 +768,13 @@ pub async fn sync_all_achievements(
 
 /// 游戏退出后自动同步一次（不阻塞退出结算）。
 pub async fn auto_sync_game(app: AppHandle, game_id: String) {
-    if let Ok(r) = sync_game(&app, &game_id, "auto").await {
+    // Force a final file verification without repeating directory discovery.
+    app.state::<AppState>().local_achievements.refresh_files(&game_id);
+    // 补查进程退出时刚写入的最后一次本地成就状态。
+    poll_local_achievement_unlocks_logged(&app, &game_id, true);
+    let result = sync_game(&app, &game_id, "auto").await;
+    if let Err(error) = &result { crate::diagnostics::warn_once(&format!("achievement-auto:{game_id}"), "achievement.sync", &format!("game={game_id}: {error}")); }
+    if let Ok(r) = result {
         let _ = app.emit("library://updated", game_id.clone());
         if r.newly_unlocked > 0 {
             let _ = app.emit(
@@ -680,4 +794,77 @@ pub async fn auto_sync_game(app: AppHandle, game_id: String) {
 #[tauri::command]
 pub fn detect_steam_id() -> Option<String> {
     steam::current_steam_id()
+}
+
+
+#[cfg(test)]
+mod local_unlock_tests {
+    use super::*;
+
+    fn test_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE games (id TEXT PRIMARY KEY, ach_source TEXT NOT NULL DEFAULT 'none');
+             CREATE TABLE achievements (
+                id INTEGER PRIMARY KEY,
+                game_id TEXT NOT NULL,
+                api_name TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                icon_url TEXT,
+                unlocked INTEGER NOT NULL DEFAULT 0,
+                unlocked_at TEXT,
+                source TEXT NOT NULL DEFAULT 'steam'
+             );
+             INSERT INTO games(id) VALUES ('local-game');
+             INSERT INTO achievements(id,game_id,api_name,name,description,icon_url)
+               VALUES (1,'local-game','BOSS_ONE','击败首领','完成首领战',NULL);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn local_transition_is_persisted_and_emitted_only_once() {
+        let conn = test_db();
+        let unlocks = HashMap::from([("boss_one".to_string(), None)]);
+
+        let first = apply_local_unlock_notifications(&conn, "local-game", &unlocks).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].name, "击败首领");
+        assert_eq!(first[0].description, "完成首领战");
+        let unlocked: (i64, String, String) = conn
+            .query_row(
+                "SELECT unlocked, unlocked_at, source FROM achievements WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(unlocked.0, 1);
+        assert!(!unlocked.1.is_empty());
+        assert_eq!(unlocked.2, "local");
+        let source: String = conn
+            .query_row(
+                "SELECT ach_source FROM games WHERE id='local-game'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(source, "local");
+
+        let second = apply_local_unlock_notifications(&conn, "local-game", &unlocks).unwrap();
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn unknown_local_ids_do_not_unlock_other_achievements() {
+        let conn = test_db();
+        let unlocks = HashMap::from([("UNRELATED".to_string(), None)]);
+        let events = apply_local_unlock_notifications(&conn, "local-game", &unlocks).unwrap();
+        assert!(events.is_empty());
+        let unlocked: i64 = conn
+            .query_row("SELECT unlocked FROM achievements WHERE id=1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(unlocked, 0);
+    }
 }

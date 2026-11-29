@@ -2,6 +2,9 @@
 
 mod commands;
 mod db;
+mod diagnostics;
+mod local_achievements;
+mod notifications;
 mod models;
 mod net;
 mod secret;
@@ -18,6 +21,7 @@ use crate::state::AppState;
 
 pub fn run() {
     let data_dir = state::data_dir();
+    diagnostics::init(&data_dir);
     let db_path = data_dir.join("starbox.db");
     let conn = match rusqlite::Connection::open(&db_path) {
         Ok(c) => c,
@@ -55,7 +59,21 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
+        .manage(notifications::NotificationService::new())
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                diagnostics::info("app.close", "Main window closed; exiting the standalone notification layer too");
+                window.app_handle().exit(0);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            diagnostics::get_diagnostic_status,
+            diagnostics::report_client_diagnostic,
+            diagnostics::open_diagnostic_dir,
+            diagnostics::export_diagnostics,
+            notifications::overlay_ready,
+            notifications::overlay_presented,
+            notifications::test_achievement_notifications,
             commands::library::app_info,
             commands::library::list_games,
             commands::library::list_tags,
@@ -93,6 +111,8 @@ pub fn run() {
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::settings::open_data_dir,
+            commands::backup::export_backup,
+            commands::backup::restore_backup,
         ])
         .setup(|app| {
             // 封面走 asset:// 协议加载。数据目录是 %APPDATA%\StarBox（不是 Tauri 默认的
@@ -118,6 +138,8 @@ pub fn run() {
                 let _ = window.show();
             }
 
+            notifications::start(app.handle());
+
             // 接管上次没关掉、现在还在跑的游戏（没有作业句柄，按 pid + 创建时间认领）
             let state = app.state::<AppState>();
             let pending = state.take_recovered();
@@ -142,6 +164,7 @@ pub fn run() {
 
 /// 启动期致命错误：release 没有控制台，必须弹窗告诉用户原因，否则进程直接消失。
 fn fatal(message: &str) -> ! {
+    diagnostics::error("app.fatal", message);
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
